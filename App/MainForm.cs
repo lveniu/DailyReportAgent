@@ -590,7 +590,7 @@ public class MainForm : Form
     /// </summary>
     private sealed record SprintChoice(AppConfig.TbProjectConfig? Proj, AppConfig.SprintMapping? Map, string Prefix, string Version);
     private readonly List<SprintChoice> _spVersions = new();
-    private List<(string Prefix, string Version)> _svnVersionCandidates = new();
+    private List<(string Prefix, string Version, List<string> Tickets)> _svnVersionCandidates = new();
     private bool _svnCandidatesLoaded;
 
     private void RefreshSprintVersions()
@@ -606,7 +606,7 @@ public class MainForm : Form
                 _spVersionCombo.Items.Add($"{m.VersionName} ({tag})");
             }
         // 近30日 SVN 提交标题候选（已被映射覆盖的不重复列出）
-        foreach (var (prefix, ver) in _svnVersionCandidates)
+        foreach (var (prefix, ver, _) in _svnVersionCandidates)
         {
             if (_spVersions.Any(c => c.Version == ver && c.Prefix.Equals(prefix, StringComparison.OrdinalIgnoreCase)))
                 continue;
@@ -649,7 +649,7 @@ public class MainForm : Form
                 }
                 return list;
             });
-            _svnVersionCandidates = Core.Grouping.VersionCandidates.Extract(entries);
+            _svnVersionCandidates = Core.Grouping.VersionCandidates.ExtractDetailed(entries);
             _logger.Log("周进度", true, $"近30日 SVN 版本候选 {_svnVersionCandidates.Count} 个");
             if (_svnVersionCandidates.Count > 0) RefreshSprintVersions();
         }
@@ -661,9 +661,10 @@ public class MainForm : Form
 
     /// <summary>
     /// 解析当前下拉选择/手输文本 → (tb 项目, 含 sprintId 的映射)。
-    /// 候选无映射时弹框引导补 sprintId 并持久化；无法解析返回 null（已提示）。
+    /// 候选无映射时自动定位：用该版本的工单号查 tb，从任务体读 sprintId（勘探[6]确认任务自带），
+    /// 成功即持久化；仅自动定位失败才弹框手填兜底。无法解析返回 null（已提示）。
     /// </summary>
-    private (AppConfig.TbProjectConfig Proj, AppConfig.SprintMapping Map)? ResolveSprintChoice()
+    private async Task<(AppConfig.TbProjectConfig Proj, AppConfig.SprintMapping Map)?> ResolveSprintChoiceAsync()
     {
         SprintChoice? sel = null;
         var idx = _spVersionCombo.SelectedIndex;
@@ -699,27 +700,57 @@ public class MainForm : Form
             MessageBox.Show($"工单前缀 {sel.Prefix} 尚未配置 Teambition 项目（设置 → Teambition 项目）");
             return null;
         }
-        // 已有同版本名映射则复用；否则引导补一次 sprintId 并持久化
+        // 已有同版本名映射则复用
         var existing = sel.Proj.SprintMappings.FirstOrDefault(m => m.VersionName == sel.Version && m.SprintId.Length > 0);
         if (existing is not null) return (sel.Proj, existing);
-        var sid = TextPromptDialog.Show(this, "补充迭代映射",
-            $"版本 {sel.Version}（{sel.Prefix}）还没有配置 tb 迭代 ID（sprintId，24 位，tb_diag.py 可提取）：", "");
+
+        // 自动定位：该版本近30日提交涉及的工单 → 查 tb 任务体的 sprintId
+        var proj2 = sel.Proj;
+        var version = sel.Version;
+        var tickets = _svnVersionCandidates
+            .FirstOrDefault(c => c.Version == version && c.Prefix.Equals(sel.Prefix, StringComparison.OrdinalIgnoreCase))
+            .Tickets?.Select(t => t[(t.IndexOf('-') + 1)..]).ToList() ?? new List<string>();
+        string? sid = null;
+        if (tickets.Count > 0)
+        {
+            _spGenerate.Text = "定位迭代…";
+            try
+            {
+                var tb = new TbClient(_cfg.Teambition);
+                var (found, detail) = await tb.FindSprintIdAsync(proj2, tickets);
+                sid = found;
+                _logger.Log("周进度", found is not null,
+                    $"自动定位迭代 {version}（{sel.Prefix}）: {detail}" + (found is null ? "" : $" → {found}"));
+            }
+            catch (Exception ex)
+            {
+                _logger.Log("周进度", false, $"自动定位迭代失败: {ex.Message}");
+            }
+            finally { _spGenerate.Text = "生成周进度"; }
+        }
+        // 自动定位失败才手填兜底
+        sid ??= TextPromptDialog.Show(this, "补充迭代映射",
+            $"未能自动定位版本 {version}（{sel.Prefix}）的 tb 迭代 ID，请手填（24 位，tb_diag.py 可提取）：", "");
         if (string.IsNullOrWhiteSpace(sid)) return null;
-        var map = new AppConfig.SprintMapping { SprintId = sid.Trim(), VersionName = sel.Version };
-        sel.Proj.SprintMappings.Add(map);
+        var map = new AppConfig.SprintMapping { SprintId = sid.Trim(), VersionName = version };
+        proj2.SprintMappings.Add(map);
         _cfg.Save(_cfgPath);
         RefreshSprintVersions();
-        _logger.Log("周进度", true, $"迭代映射已保存：{sid.Trim()} → {sel.Version}（{sel.Prefix}）");
-        return (sel.Proj, map);
+        _logger.Log("周进度", true, $"迭代映射已保存：{sid.Trim()} → {version}（{sel.Prefix}）");
+        return (proj2, map);
     }
 
     private async Task OnSprintGenerateAsync()
     {
-        var choice = ResolveSprintChoice();
-        if (choice is null) return;
+        _spGenerate.Enabled = false;
+        var choice = await ResolveSprintChoiceAsync();
+        if (choice is null)
+        {
+            _spGenerate.Enabled = _cfg.Teambition.Enabled;
+            return;
+        }
         var (proj, map) = choice.Value;
 
-        _spGenerate.Enabled = false;
         _spGenerate.Text = "拉取中…";
         try
         {

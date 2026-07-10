@@ -52,4 +52,20 @@ public class VersionCandidatesTests
     {
         Assert.Empty(VersionCandidates.Extract(Array.Empty<CommitEntry>()));
     }
+
+    [Fact]
+    public void ExtractDetailed_CollectsTicketsPerVersion_DedupKeepsOrder()
+    {
+        var r = VersionCandidates.ExtractDetailed(new[]
+        {
+            E("【需求】WLZQ-34735【0.3.1.0】a"),
+            E("【需求】WLZQ-30886【0.3.1.0】b"),
+            E("【需求】WLZQ-34735【0.3.1.0】重复提交"),   // 同工单去重
+            E("【需求】YSMW-872【0.0.1.0】c"),
+        });
+        Assert.Equal(2, r.Count);
+        var wlzq = r.Single(c => c.Prefix == "WLZQ");
+        Assert.Equal(new[] { "WLZQ-34735", "WLZQ-30886" }, wlzq.Tickets);   // 按出现顺序
+        Assert.Equal(new[] { "YSMW-872" }, r.Single(c => c.Prefix == "YSMW").Tickets);
+    }
 }

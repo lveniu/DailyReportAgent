@@ -260,4 +260,28 @@ public class DiffAndTbTests
         Assert.Empty(r);
         Assert.Contains(client.Warnings, w => w.Contains("WLZQ"));
     }
+
+    [Fact] // 自动定位迭代：按 uniqueId 精确匹配并取任务体 sprintId
+    public void ExtractSprintId_MatchesUniqueIdAndReadsSprint()
+    {
+        const string json = """
+            {"code":200,"result":[
+              {"uniqueId":34735,"content":"a","sprintId":"695f6fa51a55336811a12f0c"},
+              {"uniqueId":999,"content":"b","sprintId":"other000000000000000000"}
+            ]}
+            """;
+        Assert.Equal("695f6fa51a55336811a12f0c", TbClient.ExtractSprintId(json, "34735"));
+        Assert.Equal("other000000000000000000", TbClient.ExtractSprintId(json, "999"));
+        Assert.Null(TbClient.ExtractSprintId(json, "888"));            // 无此工单
+    }
+
+    [Fact] // 任务无 sprintId 字段/为空 → null（不误取别的任务的值）
+    public void ExtractSprintId_MissingOrEmptySprint_ReturnsNull()
+    {
+        Assert.Null(TbClient.ExtractSprintId(
+            """{"code":200,"result":[{"uniqueId":1,"content":"x"}]}""", "1"));
+        Assert.Null(TbClient.ExtractSprintId(
+            """{"code":200,"result":[{"uniqueId":1,"sprintId":""}]}""", "1"));
+        Assert.Null(TbClient.ExtractSprintId("""{"code":200}""", "1"));   // 无 result
+    }
 }

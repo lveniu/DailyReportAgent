@@ -16,19 +16,29 @@ public static class VersionCandidates
     /// 提取候选：同一条 message 中第一个工单前缀 + 第一个版本号成对；缺任一则跳过该条。
     /// 去重；排序：前缀升序，同前缀内版本号按数值段降序（新版本在前）。
     /// </summary>
-    public static List<(string Prefix, string Version)> Extract(IEnumerable<CommitEntry> entries)
+    public static List<(string Prefix, string Version)> Extract(IEnumerable<CommitEntry> entries) =>
+        ExtractDetailed(entries).Select(c => (c.Prefix, c.Version)).ToList();
+
+    /// <summary>候选 + 该版本涉及的工单号清单（如 ["WLZQ-34735", …]，按出现顺序去重）。
+    /// 工单号用于自动定位 tb 迭代 ID：任务体自带 sprintId 字段，查到任一工单即可反推映射。</summary>
+    public static List<(string Prefix, string Version, List<string> Tickets)> ExtractDetailed(
+        IEnumerable<CommitEntry> entries)
     {
-        var set = new HashSet<(string, string)>();
+        var tickets = new Dictionary<(string, string), List<string>>();
         foreach (var e in entries)
         {
             var tm = TicketRegex.Match(e.Message);
             var vm = VersionRegex.Match(e.Message);
-            if (tm.Success && vm.Success)
-                set.Add((tm.Groups["prefix"].Value, vm.Groups["ver"].Value));
+            if (!tm.Success || !vm.Success) continue;
+            var key = (tm.Groups["prefix"].Value, vm.Groups["ver"].Value);
+            if (!tickets.TryGetValue(key, out var list))
+                tickets[key] = list = new List<string>();
+            if (!list.Contains(tm.Value)) list.Add(tm.Value);
         }
-        return set
-            .OrderBy(c => c.Item1, StringComparer.Ordinal)
-            .ThenByDescending(c => SortKey(c.Item2), StringComparer.Ordinal)
+        return tickets
+            .OrderBy(kv => kv.Key.Item1, StringComparer.Ordinal)
+            .ThenByDescending(kv => SortKey(kv.Key.Item2), StringComparer.Ordinal)
+            .Select(kv => (kv.Key.Item1, kv.Key.Item2, kv.Value))
             .ToList();
     }
 

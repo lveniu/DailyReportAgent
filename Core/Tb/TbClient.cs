@@ -440,6 +440,63 @@ public class TbClient : ITbClient
     }
 
     /// <summary>
+    /// 自动定位迭代 ID：用该版本涉及的工单号（SVN 提交标题提取）查任务，
+    /// 从任务体读 sprintId（勘探 [6] 实测任务自带该字段）。免手填映射。
+    /// 链路：q 搜索逐工单尝试（轻量）→ 全量分页扫描（该租户 q 不索引 uniqueId 的兜底）。
+    /// 返回 (sprintId 或 null, 诊断详情)。
+    /// </summary>
+    public async Task<(string? SprintId, string Detail)> FindSprintIdAsync(
+        AppConfig.TbProjectConfig project, IReadOnlyList<string> uniqueIds, CancellationToken ct = default)
+    {
+        var token = await GetTokenAsync(project, ct);
+        var baseUrl = $"{project.BaseUrl.TrimEnd('/')}/v3/project/{project.ProjectId}/task/query";
+
+        foreach (var uid in uniqueIds.Take(3))
+        {
+            var (body, err) = await GetAsync(
+                $"{baseUrl}?q={Uri.EscapeDataString(uid)}&pageSize=20", token, project, ct);
+            if (err is not null) continue;
+            var sid = ExtractSprintId(body!, uid);
+            if (sid is not null) return (sid, $"q-search #{uid}");
+        }
+
+        var want = uniqueIds.ToHashSet();
+        string? pageToken = null;
+        for (var pages = 0; pages < MaxScanPages; pages++)
+        {
+            var url = $"{baseUrl}?pageSize=100" +
+                      (pageToken is null ? "" : $"&pageToken={Uri.EscapeDataString(pageToken)}");
+            var (body, err) = await GetAsync(url, token, project, ct);
+            if (err is not null) return (null, $"scan p{pages + 1}: {err}");
+            foreach (var uid in want)
+            {
+                var sid = ExtractSprintId(body!, uid);
+                if (sid is not null) return (sid, $"full-scan p{pages + 1} #{uid}");
+            }
+            pageToken = ParseNextPageToken(body!);
+            if (string.IsNullOrEmpty(pageToken)) break;
+        }
+        return (null, $"tickets [{string.Join(",", uniqueIds.Take(5))}] not found (or tasks carry no sprintId)");
+    }
+
+    /// <summary>响应中按 uniqueId 精确匹配任务并取其 sprintId；无匹配/无 sprintId 返回 null。</summary>
+    internal static string? ExtractSprintId(string json, string uniqueId)
+    {
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("result", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            return null;
+        foreach (var t in arr.EnumerateArray())
+        {
+            if (!t.TryGetProperty("uniqueId", out var uid)) continue;
+            var uidStr = uid.ValueKind == JsonValueKind.Number ? uid.GetInt64().ToString() : uid.GetString();
+            if (uidStr != uniqueId) continue;
+            return t.TryGetProperty("sprintId", out var s) && s.ValueKind == JsonValueKind.String
+                   && !string.IsNullOrEmpty(s.GetString()) ? s.GetString() : null;
+        }
+        return null;
+    }
+
+    /// <summary>
     /// 测试连接：换 token + 查项目任务 1 条。返回 (成功, 详情)。
     /// 成功时详情为示例任务标题，便于确认连到了正确项目。
     /// </summary>
