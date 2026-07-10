@@ -1,0 +1,16 @@
+bin/
+obj/
+dist/
+dist-standalone/
+*.user
+.vs/
+.vscode/
+
+# 含密钥的运行时配置（API key / SVN 账密 / 钉钉 webhook / Teambition appSecret）
+config.json
+config.json.bak
+config.json.corrupt.bak
+config.json.tmp
+
+# SpecStory 本地 AI 对话日志
+.specstory/
